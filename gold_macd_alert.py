@@ -175,6 +175,9 @@ def send_call():
     from_number = os.environ.get("TWILIO_FROM", "").strip()
     to_number = os.environ.get("CALL_TO", "").strip()
     if not (sid and token and from_number and to_number):
+        missing = [n for n, v in [("TWILIO_ACCOUNT_SID", sid), ("TWILIO_AUTH_TOKEN", token),
+                                  ("TWILIO_FROM", from_number), ("CALL_TO", to_number)] if not v]
+        print("Call skipped, missing:", ", ".join(missing))
         return False
     body = urllib.parse.urlencode({
         "To": to_number,
