@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gold (15m) MACD cross alert -> Telegram + email.
+"""Gold (15m) MACD cross alert -> Telegram + email + missed call.
 
 Same maths as the CM_MacD_Ult_MTF Pine script:
   macd   = EMA(close, 12) - EMA(close, 26)
@@ -7,6 +7,7 @@ Same maths as the CM_MacD_Ult_MTF Pine script:
 Buy  = MACD crosses above signal   (Pine: crossover)
 Sell = MACD crosses below signal   (Pine: crossunder)
 """
+import base64
 import json
 import os
 import smtplib
@@ -167,6 +168,38 @@ def send_email(subject, text):
     return True
 
 
+def send_call():
+    """Optional missed call to your phone via Twilio (ring only, you do not answer)."""
+    sid = os.environ.get("TWILIO_ACCOUNT_SID", "").strip()
+    token = os.environ.get("TWILIO_AUTH_TOKEN", "").strip()
+    from_number = os.environ.get("TWILIO_FROM", "").strip()
+    to_number = os.environ.get("CALL_TO", "").strip()
+    if not (sid and token and from_number and to_number):
+        return False
+    body = urllib.parse.urlencode({
+        "To": to_number,
+        "From": from_number,
+        "Url": "https://demo.twilio.com/docs/voice.xml",  # Twilio demo script
+        "Timeout": "20",                                  # ring about 20 seconds
+    }).encode()
+    req = urllib.request.Request(
+        f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Calls.json", data=body
+    )
+    auth = base64.b64encode(f"{sid}:{token}".encode()).decode()
+    req.add_header("Authorization", f"Basic {auth}")
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return r.status in (200, 201)
+
+
+def try_call():
+    """A failing call never blocks the other notifications."""
+    try:
+        if send_call():
+            print("Call requested")
+    except Exception as e:
+        print(f"call failed: {e}")
+
+
 def notify(subject, text):
     """Send to Telegram and email; one failing does not block the other."""
     errors, sent = [], 0
@@ -206,6 +239,7 @@ def save_state(ts):
 def run():
     if os.environ.get("SEND_TEST") == "true":
         notify("اختبار تنبيه الذهب", "✅ اختبار: تنبيه MACD للذهب (15 دقيقة) يعمل.")
+        try_call()
         print("Test message sent")
         return 0
 
@@ -236,6 +270,7 @@ def run():
         print(f"Sent {kind} at {ts}")
     if signals:
         save_state(max(s[0] for s in signals))
+        try_call()  # one missed call per run, even if several signals
     print(f"Done. symbol={symbol}, signals={len(signals)}")
     return 0
 
