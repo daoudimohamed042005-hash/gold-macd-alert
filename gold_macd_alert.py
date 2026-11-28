@@ -47,8 +47,8 @@ def fetch_candles(symbol):
             closes = res["indicators"]["quote"][0]["close"]
             candles = [(t, c) for t, c in zip(stamps, closes) if c is not None]
             now = time.time()
-            candles = [(t, c) for t, c in candles if t + INTERVAL_SEC <= now]
-            if len(candles) < SLOW + SIGNAL + 5:
+            candles = [(t, c) for t, c in candles if now >= t + INTERVAL_SEC]
+            if SLOW + SIGNAL + 5 > len(candles):
                 raise RuntimeError(f"Not enough candles for {symbol}: {len(candles)}")
             return candles
         except Exception as e:  # try next host
@@ -75,8 +75,8 @@ def fetch_twelvedata(api_key):
         candles.append((int(dt.timestamp()), float(v["close"])))
     candles.sort()
     now = time.time()
-    candles = [(t, c) for t, c in candles if t + INTERVAL_SEC <= now]
-    if len(candles) < SLOW + SIGNAL + 5:
+    candles = [(t, c) for t, c in candles if now >= t + INTERVAL_SEC]
+    if SLOW + SIGNAL + 5 > len(candles):
         raise RuntimeError(f"TwelveData: not enough candles ({len(candles)})")
     return candles
 
@@ -121,4 +121,73 @@ def compute(closes):
 def find_signals(candles, since_ts):
     """Return [(ts, 'buy'|'sell', close)] for crosses on the last closed candles."""
     closes = [c for _, c in candles]
-    if len(closes)
+    if SLOW + SIGNAL + 5 > len(closes):
+        raise RuntimeError("Not enough candles")
+    macd, signal = compute(closes)
+    found = []
+    for i in range(len(candles) - LOOKBACK_CANDLES, len(candles)):
+        if 1 > i or signal[i - 1] is None:
+            continue
+        ts, close = candles[i]
+        if since_ts >= ts:
+            continue
+        if time.time() - (ts + INTERVAL_SEC) > MAX_AGE_SEC:
+            continue  # cross is too old
+        if macd[i] > signal[i] and signal[i - 1] >= macd[i - 1]:
+            found.append((ts, "buy", close))
+        elif signal[i] > macd[i] and macd[i - 1] >= signal[i - 1]:
+            found.append((ts, "sell", close))
+    return found
+
+
+def send_telegram(text):
+    token = os.environ["TELEGRAM_BOT_TOKEN"]
+    chat_id = os.environ["TELEGRAM_CHAT_ID"]
+    body = urllib.parse.urlencode({"chat_id": chat_id, "text": text}).encode()
+    req = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage", data=body)
+    with urllib.request.urlopen(req, timeout=30) as r:
+        if r.status != 200:
+            raise RuntimeError(f"Telegram error {r.status}")
+
+
+def send_email(subject, text):
+    """Optional email via SMTP (default Gmail). Needs EMAIL_USER + EMAIL_PASSWORD secrets."""
+    user = os.environ.get("EMAIL_USER", "").strip()
+    password = os.environ.get("EMAIL_PASSWORD", "").strip()
+    if not user or not password:
+        return False
+    to = os.environ.get("EMAIL_TO", "").strip() or user
+    host = os.environ.get("SMTP_HOST", "smtp.gmail.com")
+    port = int(os.environ.get("SMTP_PORT", "465"))
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = user
+    msg["To"] = to
+    msg.set_content(text)
+    with smtplib.SMTP_SSL(host, port, timeout=30) as smtp:
+        smtp.login(user, password)
+        smtp.send_message(msg)
+    return True
+
+
+def send_call():
+    """Optional missed call to your phone via Twilio (ring only, you do not answer)."""
+    sid = os.environ.get("TWILIO_ACCOUNT_SID", "").strip()
+    token = os.environ.get("TWILIO_AUTH_TOKEN", "").strip()
+    from_number = os.environ.get("TWILIO_FROM", "").strip()
+    to_number = os.environ.get("CALL_TO", "").strip()
+    if not (sid and token and from_number and to_number):
+        missing = [n for n, v in [("TWILIO_ACCOUNT_SID", sid), ("TWILIO_AUTH_TOKEN", token),
+                                  ("TWILIO_FROM", from_number), ("CALL_TO", to_number)] if not v]
+        print("Call skipped, missing:", ", ".join(missing))
+        return False
+    body = urllib.parse.urlencode({
+        "To": to_number,
+        "From": from_number,
+        "Url": "https://demo.twilio.com/docs/voice.xml",  # Twilio demo script
+        "Timeout": "20",                                  # ring about 20 seconds
+    }).encode()
+    req = urllib.request.Request(
+        f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Calls.json", data=body
+    )
+    auth = base64.b64encode(f"{sid}:{token}".encode()).decode()
