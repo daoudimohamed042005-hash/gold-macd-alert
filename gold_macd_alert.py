@@ -6,6 +6,7 @@ Same maths as the CM_MacD_Ult_MTF Pine script:
   signal = SMA(macd, 9)          (simple moving average, as in the script)
 Buy  = MACD crosses above signal   (Pine: crossover)
 Sell = MACD crosses below signal   (Pine: crossunder)
+Free: Yahoo Finance chart data + Telegram Bot API, standard library only.
 """
 import base64
 import json
@@ -13,6 +14,7 @@ import os
 import smtplib
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -119,178 +121,4 @@ def compute(closes):
 def find_signals(candles, since_ts):
     """Return [(ts, 'buy'|'sell', close)] for crosses on the last closed candles."""
     closes = [c for _, c in candles]
-    if len(closes) < SLOW + SIGNAL + 5:
-        raise RuntimeError("Not enough candles")
-    macd, signal = compute(closes)
-    found = []
-    for i in range(len(candles) - LOOKBACK_CANDLES, len(candles)):
-        if i < 1 or signal[i - 1] is None:
-            continue
-        ts, close = candles[i]
-        if ts <= since_ts:
-            continue
-        if time.time() - (ts + INTERVAL_SEC) > MAX_AGE_SEC:
-            continue  # cross is too old
-        if macd[i] > signal[i] and macd[i - 1] <= signal[i - 1]:
-            found.append((ts, "buy", close))
-        elif macd[i] < signal[i] and macd[i - 1] >= signal[i - 1]:
-            found.append((ts, "sell", close))
-    return found
-
-
-def send_telegram(text):
-    token = os.environ["TELEGRAM_BOT_TOKEN"]
-    chat_id = os.environ["TELEGRAM_CHAT_ID"]
-    body = urllib.parse.urlencode({"chat_id": chat_id, "text": text}).encode()
-    req = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage", data=body)
-    with urllib.request.urlopen(req, timeout=30) as r:
-        if r.status != 200:
-            raise RuntimeError(f"Telegram error {r.status}")
-
-
-def send_email(subject, text):
-    """Optional email via SMTP (default Gmail). Needs EMAIL_USER + EMAIL_PASSWORD secrets."""
-    user = os.environ.get("EMAIL_USER", "").strip()
-    password = os.environ.get("EMAIL_PASSWORD", "").strip()
-    if not user or not password:
-        return False
-    to = os.environ.get("EMAIL_TO", "").strip() or user
-    host = os.environ.get("SMTP_HOST", "smtp.gmail.com")
-    port = int(os.environ.get("SMTP_PORT", "465"))
-    msg = EmailMessage()
-    msg["Subject"] = subject
-    msg["From"] = user
-    msg["To"] = to
-    msg.set_content(text)
-    with smtplib.SMTP_SSL(host, port, timeout=30) as smtp:
-        smtp.login(user, password)
-        smtp.send_message(msg)
-    return True
-
-
-def send_call():
-    """Optional missed call to your phone via Twilio (ring only, you do not answer)."""
-    sid = os.environ.get("TWILIO_ACCOUNT_SID", "").strip()
-    token = os.environ.get("TWILIO_AUTH_TOKEN", "").strip()
-    from_number = os.environ.get("TWILIO_FROM", "").strip()
-    to_number = os.environ.get("CALL_TO", "").strip()
-    if not (sid and token and from_number and to_number):
-        missing = [n for n, v in [("TWILIO_ACCOUNT_SID", sid), ("TWILIO_AUTH_TOKEN", token),
-                                  ("TWILIO_FROM", from_number), ("CALL_TO", to_number)] if not v]
-        print("Call skipped, missing:", ", ".join(missing))
-        return False
-    body = urllib.parse.urlencode({
-        "To": to_number,
-        "From": from_number,
-        "Url": "https://demo.twilio.com/docs/voice.xml",  # Twilio demo script
-        "Timeout": "20",                                  # ring about 20 seconds
-    }).encode()
-    req = urllib.request.Request(
-        f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Calls.json", data=body
-    )
-    auth = base64.b64encode(f"{sid}:{token}".encode()).decode()
-    req.add_header("Authorization", f"Basic {auth}")
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return r.status in (200, 201)
-
-
-def try_call():
-    """A failing call never blocks the other notifications."""
-    try:
-        if send_call():
-            print("Call requested")
-    except Exception as e:
-        print(f"call failed: {e}")
-
-
-def notify(subject, text):
-    """Send to Telegram and email; one failing does not block the other."""
-    errors, sent = [], 0
-    try:
-        send_telegram(text)
-        sent += 1
-    except Exception as e:
-        errors.append(f"Telegram: {e}")
-    try:
-        if send_email(subject, text):
-            sent += 1
-    except Exception as e:
-        errors.append(f"Email: {e}")
-    if errors:
-        print("notify errors:", " | ".join(errors))
-    if sent == 0:
-        raise RuntimeError(" | ".join(errors) or "nothing sent")
-
-
-def fmt_time(ts):
-    return datetime.fromtimestamp(ts, timezone.utc).astimezone(LOCAL_TZ).strftime("%Y-%m-%d %H:%M")
-
-
-def load_state():
-    try:
-        with open(STATE_FILE) as f:
-            return json.load(f).get("last_ts")
-    except (FileNotFoundError, ValueError):
-        return None
-
-
-def save_state(ts):
-    with open(STATE_FILE, "w") as f:
-        json.dump({"last_ts": ts}, f)
-
-
-def run():
-    if os.environ.get("SEND_TEST") == "true":
-        notify("اختبار تنبيه الذهب", "✅ اختبار: تنبيه MACD للذهب (15 دقيقة) يعمل.")
-        try_call()
-        print("Test message sent")
-        return 0
-
-    symbol, candles = get_candles()
-
-    if os.environ.get("HEARTBEAT") == "true":
-        send_telegram(
-            f"⏱ فحص تجريبي: {fmt_time(int(time.time()))}\n"
-            f"آخر سعر: {candles[-1][1]:.2f} ({symbol})"
-        )
-
-    last_ts = load_state()
-    if last_ts is None:
-        save_state(candles[-1][0])
-        print("Initialised state; no alert on first run")
-        return 0
-
-    signals = find_signals(candles, last_ts)
-    for ts, kind, close in signals:
-        icon, label = ("🟢", "تقاطع شراء") if kind == "buy" else ("🔴", "تقاطع بيع")
-        notify(
-            f"{icon} {label} - الذهب 15 دقيقة",
-            f"{icon} {label} (MACD) — الذهب 15 دقيقة\n"
-            f"السعر: {close:.2f}\n"
-            f"إغلاق الشمعة: {fmt_time(ts)} (توقيت الجزائر)\n"
-            f"المصدر: {symbol}"
-        )
-        print(f"Sent {kind} at {ts}")
-    if signals:
-        save_state(max(s[0] for s in signals))
-        try_call()  # one missed call per run, even if several signals
-    print(f"Done. symbol={symbol}, signals={len(signals)}")
-    return 0
-
-
-def main():
-    try:
-        return run()
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        if os.environ.get("HEARTBEAT") == "true":
-            try:
-                send_telegram(f"⚠️ خطأ في السكربت: {str(e)[:300]}")
-            except Exception:
-                pass
-        return 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+    if len(closes)
