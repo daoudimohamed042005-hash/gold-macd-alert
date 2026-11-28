@@ -191,3 +191,98 @@ def send_call():
         f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Calls.json", data=body
     )
     auth = base64.b64encode(f"{sid}:{token}".encode()).decode()
+    req.add_header("Authorization", f"Basic {auth}")
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return r.status in (200, 201)
+
+
+def try_call():
+    """A failing call never blocks the other notifications."""
+    try:
+        if send_call():
+            print("Call requested")
+    except urllib.error.HTTPError as e:
+        print(f"call failed: HTTP {e.code}: {e.read().decode(errors='replace')[:400]}")
+    except Exception as e:
+        print(f"call failed: {e}")
+
+
+def notify(subject, text):
+    """Send to Telegram and email; one failing does not block the other."""
+    errors, sent = [], 0
+    try:
+        send_telegram(text)
+        sent += 1
+    except Exception as e:
+        errors.append(f"Telegram: {e}")
+    try:
+        if send_email(subject, text):
+            sent += 1
+    except Exception as e:
+        errors.append(f"Email: {e}")
+    if errors:
+        print("notify errors:", " | ".join(errors))
+    if sent == 0:
+        raise RuntimeError(" | ".join(errors) or "nothing sent")
+
+
+def fmt_time(ts):
+    return datetime.fromtimestamp(ts, timezone.utc).astimezone(LOCAL_TZ).strftime("%Y-%m-%d %H:%M")
+
+
+def load_state():
+    try:
+        with open(STATE_FILE) as f:
+            return json.load(f).get("last_ts")
+    except (FileNotFoundError, ValueError):
+        return None
+
+
+def save_state(ts):
+    with open(STATE_FILE, "w") as f:
+        json.dump({"last_ts": ts}, f)
+
+
+def run():
+    if os.environ.get("SEND_TEST") == "true":
+        notify("اختبار تنبيه الذهب", "✅ اختبار: تنبيه MACD للذهب (15 دقيقة) يعمل.")
+        try_call()
+        print("Test message sent")
+        return 0
+
+    symbol, candles = get_candles()
+
+    if os.environ.get("HEARTBEAT") == "true":
+        send_telegram(
+            f"⏱ فحص تجريبي: {fmt_time(int(time.time()))}\n"
+            f"آخر سعر: {candles[-1][1]:.2f} ({symbol})"
+        )
+
+    last_ts = load_state()
+    if last_ts is None:
+        save_state(candles[-1][0])
+        print("Initialised state; no alert on first run")
+        return 0
+
+    signals = find_signals(candles, last_ts)
+    for ts, kind, close in signals:
+        icon, label = ("🟢", "تقاطع شراء") if kind == "buy" else ("🔴", "تقاطع بيع")
+        notify(
+            f"{icon} {label} - الذهب 15 دقيقة",
+            f"{icon} {label} (MACD) — الذهب 15 دقيقة\n"
+            f"السعر: {close:.2f}\n"
+            f"إغلاق الشمعة: {fmt_time(ts)} (توقيت الجزائر)\n"
+            f"المصدر: {symbol}"
+        )
+        print(f"Sent {kind} at {ts}")
+    if signals:
+        save_state(max(s[0] for s in signals))
+        try_call()  # one missed call per run, even if several signals
+    print(f"Done. symbol={symbol}, signals={len(signals)}")
+    return 0
+
+
+def main():
+    try:
+        return run()
+    except
