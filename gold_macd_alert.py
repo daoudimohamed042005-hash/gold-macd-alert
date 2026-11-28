@@ -285,4 +285,16 @@ def run():
 def main():
     try:
         return run()
-    except
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        if os.environ.get("HEARTBEAT") == "true":
+            try:
+                send_telegram(f"⚠️ خطأ في السكربت: {str(e)[:300]}")
+            except Exception:
+                pass
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
