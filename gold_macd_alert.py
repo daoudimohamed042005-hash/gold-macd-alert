@@ -170,6 +170,21 @@ def send_email(subject, text):
     return True
 
 
+def send_ntfy(text):
+    """Optional urgent push notification via ntfy (free app). Needs the NTFY_TOPIC secret."""
+    topic = os.environ.get("NTFY_TOPIC", "").strip()
+    if not topic:
+        return False
+    server = os.environ.get("NTFY_SERVER", "https://ntfy.sh").strip().rstrip("/")
+    req = urllib.request.Request(
+        f"{server}/{urllib.parse.quote(topic)}",
+        data=text.encode("utf-8"),
+        headers={"Title": "Gold MACD signal", "Priority": "urgent", "Tags": "rotating_light"},
+    )
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return r.status == 200
+
+
 def send_call(with_timeout=True):
     """Optional missed call to your phone via Twilio (ring only, you do not answer)."""
     sid = os.environ.get("TWILIO_ACCOUNT_SID", "").strip()
@@ -216,7 +231,7 @@ def try_call():
 
 
 def notify(subject, text):
-    """Send to Telegram and email; one failing does not block the other."""
+    """Send to Telegram, email and ntfy; one failing does not block the others."""
     errors, sent = [], 0
     try:
         send_telegram(text)
@@ -228,6 +243,11 @@ def notify(subject, text):
             sent += 1
     except Exception as e:
         errors.append(f"Email: {e}")
+    try:
+        if send_ntfy(text):
+            sent += 1
+    except Exception as e:
+        errors.append(f"ntfy: {e}")
     if errors:
         print("notify errors:", " | ".join(errors))
     if sent == 0:
