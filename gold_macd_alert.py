@@ -9,6 +9,7 @@ Sell = MACD crosses below signal   (Pine: crossunder)
 Free: Yahoo Finance chart data + Telegram Bot API, standard library only.
 """
 import base64
+import hashlib
 import json
 import os
 import smtplib
@@ -170,9 +171,20 @@ def send_email(subject, text):
     return True
 
 
-def send_ntfy(text):
-    """Optional urgent push notification via ntfy (free app). Needs the NTFY_TOPIC secret."""
+def get_ntfy_topic():
+    """Private ntfy topic: NTFY_TOPIC if set, else derived from a hash of the Telegram bot token."""
     topic = os.environ.get("NTFY_TOPIC", "").strip()
+    if topic:
+        return topic
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    if not token:
+        return ""
+    return "gold-" + hashlib.sha256(token.encode()).hexdigest()[:24]
+
+
+def send_ntfy(text):
+    """Urgent push notification via ntfy (free app)."""
+    topic = get_ntfy_topic()
     if not topic:
         return False
     server = os.environ.get("NTFY_SERVER", "https://ntfy.sh").strip().rstrip("/")
@@ -273,18 +285,15 @@ def save_state(ts):
 
 def run():
     if os.environ.get("SEND_TEST") == "true":
+        topic = get_ntfy_topic()
+        if topic:
+            send_telegram("🔔 اسم موضوع ntfy الخاص بك (اشترك به في تطبيق ntfy):\n" + topic)
         notify("اختبار تنبيه الذهب", "✅ اختبار: تنبيه MACD للذهب (15 دقيقة) يعمل.")
         try_call()
         print("Test message sent")
         return 0
 
     symbol, candles = get_candles()
-
-    if os.environ.get("HEARTBEAT") == "true":
-        send_telegram(
-            f"⏱ فحص تجريبي: {fmt_time(int(time.time()))}\n"
-            f"آخر سعر: {candles[-1][1]:.2f} ({symbol})"
-        )
 
     last_ts = load_state()
     if last_ts is None:
@@ -313,14 +322,9 @@ def run():
 def main():
     try:
         return run()
-    except Exception as e:
+    except Exception:
         import traceback
         traceback.print_exc()
-        if os.environ.get("HEARTBEAT") == "true":
-            try:
-                send_telegram(f"⚠️ خطأ في السكربت: {str(e)[:300]}")
-            except Exception:
-                pass
         return 1
 
 
