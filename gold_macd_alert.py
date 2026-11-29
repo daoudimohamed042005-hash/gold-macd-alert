@@ -170,7 +170,7 @@ def send_email(subject, text):
     return True
 
 
-def send_call():
+def send_call(with_timeout=True):
     """Optional missed call to your phone via Twilio (ring only, you do not answer)."""
     sid = os.environ.get("TWILIO_ACCOUNT_SID", "").strip()
     token = os.environ.get("TWILIO_AUTH_TOKEN", "").strip()
@@ -181,12 +181,14 @@ def send_call():
                                   ("TWILIO_FROM", from_number), ("CALL_TO", to_number)] if not v]
         print("Call skipped, missing:", ", ".join(missing))
         return False
-    body = urllib.parse.urlencode({
+    fields = {
         "To": to_number,
         "From": from_number,
         "Url": "https://demo.twilio.com/docs/voice.xml",  # Twilio demo script
-        "Timeout": "20",                                  # ring about 20 seconds
-    }).encode()
+    }
+    if with_timeout:
+        fields["Timeout"] = "20"  # ring about 20 seconds
+    body = urllib.parse.urlencode(fields).encode()
     req = urllib.request.Request(
         f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Calls.json", data=body
     )
@@ -198,13 +200,19 @@ def send_call():
 
 def try_call():
     """A failing call never blocks the other notifications."""
-    try:
-        if send_call():
-            print("Call requested")
-    except urllib.error.HTTPError as e:
-        print(f"call failed: HTTP {e.code}: {e.read().decode(errors='replace')[:400]}")
-    except Exception as e:
-        print(f"call failed: {e}")
+    for with_timeout in (True, False):
+        try:
+            if send_call(with_timeout):
+                print("Call requested" + ("" if with_timeout else " (without timeout)"))
+            return
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode(errors="replace")[:400]
+            print(f"call failed: HTTP {e.code}: {detail}")
+            if not (with_timeout and e.code == 400):
+                return
+        except Exception as e:
+            print(f"call failed: {e}")
+            return
 
 
 def notify(subject, text):
