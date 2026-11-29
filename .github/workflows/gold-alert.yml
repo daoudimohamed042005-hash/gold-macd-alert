@@ -39,7 +39,7 @@ jobs:
           TWILIO_AUTH_TOKEN: ${{ secrets.TWILIO_AUTH_TOKEN }}
           TWILIO_FROM: ${{ secrets.TWILIO_FROM }}
           CALL_TO: ${{ secrets.CALL_TO }}
-          HEARTBEAT: "true"
+          
         run: python3 gold_macd_alert.py
 
       - name: Save state
