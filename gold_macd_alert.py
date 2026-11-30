@@ -29,6 +29,7 @@ LOOKBACK_CANDLES = 3                                # recheck last N closed cand
 MAX_AGE_SEC = 20 * 60                               # alert only if the cross is newer than this
 STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state.json")
 LOCAL_TZ = ZoneInfo("Africa/Algiers")
+CALL_START_HOUR, CALL_END_HOUR = 0, 7                # phone call only from 00:00 to 07:00 (Algiers time)
 
 
 def fetch_candles(symbol):
@@ -225,8 +226,17 @@ def send_call(with_timeout=True):
         return r.status in (200, 201)
 
 
-def try_call():
-    """A failing call never blocks the other notifications."""
+def call_allowed(now=None):
+    """True only between 00:00 and 07:00 Algiers time."""
+    now = now or datetime.now(LOCAL_TZ)
+    return CALL_END_HOUR > now.hour >= CALL_START_HOUR
+
+
+def try_call(force=False):
+    """A failing call never blocks the other notifications. Calls only at night unless forced."""
+    if not force and not call_allowed():
+        print("Call skipped: outside 00:00-07:00 (Algiers time)")
+        return
     for with_timeout in (True, False):
         try:
             if send_call(with_timeout):
@@ -289,7 +299,7 @@ def run():
         if topic:
             send_telegram("🔔 اسم موضوع ntfy الخاص بك (اشترك به في تطبيق ntfy):\n" + topic)
         notify("اختبار تنبيه الذهب", "✅ اختبار: تنبيه MACD للذهب (15 دقيقة) يعمل.")
-        try_call()
+        try_call(force=True)  # test always calls, so you can check the call
         print("Test message sent")
         return 0
 
@@ -314,7 +324,7 @@ def run():
         print(f"Sent {kind} at {ts}")
     if signals:
         save_state(max(s[0] for s in signals))
-        try_call()  # one missed call per run, even if several signals
+        try_call()  # one missed call per run, even if several signals (night hours only)
     print(f"Done. symbol={symbol}, signals={len(signals)}")
     return 0
 
